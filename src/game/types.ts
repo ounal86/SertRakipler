@@ -193,6 +193,7 @@ export interface OnlinePlayerSummary {
   team: TeamId;
   slotIndex: number;
   isHost: boolean;
+  isBot?: boolean;
   appearance?: CharacterAppearance;
 }
 

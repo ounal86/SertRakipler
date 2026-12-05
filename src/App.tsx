@@ -32,6 +32,7 @@ import {
   MapId,
   OnlineLobbyState,
   SkinId,
+  TeamId,
   TeamSize,
   VictoryDanceId,
   WeaponId,
@@ -212,6 +213,7 @@ export default function App() {
       onLobbyChange: (nextLobby) => {
         lobbyRef.current = nextLobby;
         setLobby(nextLobby);
+        engineRef.current?.setOnlineHost(nextLobby.isHost);
         if (nextLobby.status === 'lobby') {
           engineRef.current?.loadArena(nextLobby.mapId);
           setTeamSize(nextLobby.teamSize);
@@ -240,6 +242,7 @@ export default function App() {
           cur.playerId,
           cur.playerTeam,
           cur.playerName || 'SEN',
+          cur.isHost,
         );
       },
       onMatchGo: (roundTimer) => {
@@ -462,6 +465,22 @@ export default function App() {
     netRef.current?.switchTeam();
   }, []);
 
+  const handleAddBot = useCallback((team: TeamId) => {
+    netRef.current?.addBot(team);
+  }, []);
+
+  const handleRemoveBot = useCallback((botId: string) => {
+    netRef.current?.removeBot(botId);
+  }, []);
+
+  const handleFillBots = useCallback(() => {
+    netRef.current?.fillBots();
+  }, []);
+
+  const handleClearBots = useCallback(() => {
+    netRef.current?.clearBots();
+  }, []);
+
   const handleLeaveRoom = useCallback(() => {
     netRef.current?.leaveRoom();
   }, []);
@@ -600,6 +619,10 @@ export default function App() {
           onJoinRoom={handleJoinRoom}
           onQuickMatch={handleQuickMatch}
           onSwitchTeam={handleSwitchTeam}
+          onAddBot={handleAddBot}
+          onRemoveBot={handleRemoveBot}
+          onFillBots={handleFillBots}
+          onClearBots={handleClearBots}
           onLeaveRoom={handleLeaveRoom}
           onStartOnlineMatch={handleStartOnlineMatch}
         />

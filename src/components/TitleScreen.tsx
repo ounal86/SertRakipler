@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ArrowLeftRight,
+  Bot,
   Check,
   Coins,
   Copy,
@@ -9,6 +10,7 @@ import {
   LogOut,
   Music,
   Play,
+  Plus,
   ShoppingBag,
   Shuffle,
   Smartphone,
@@ -17,6 +19,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import {
   EXPRESSION_LIST,
@@ -51,6 +54,7 @@ import {
   MapId,
   OnlineLobbyState,
   SkinId,
+  TeamId,
   TeamSize,
   VictoryDanceId,
   WeaponId,
@@ -102,6 +106,10 @@ interface TitleScreenProps {
   onJoinRoom: (code: string) => void;
   onQuickMatch: () => void;
   onSwitchTeam: () => void;
+  onAddBot: (team: TeamId) => void;
+  onRemoveBot: (botId: string) => void;
+  onFillBots: () => void;
+  onClearBots: () => void;
   onLeaveRoom: () => void;
   onStartOnlineMatch: () => void;
 }
@@ -138,6 +146,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onJoinRoom,
   onQuickMatch,
   onSwitchTeam,
+  onAddBot,
+  onRemoveBot,
+  onFillBots,
+  onClearBots,
   onLeaveRoom,
   onStartOnlineMatch,
 }) => {
@@ -226,6 +238,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   const bluePlayers = lobby.players.filter((p) => p.team === 'blue');
   const redPlayers = lobby.players.filter((p) => p.team === 'red');
+  const botCount = lobby.players.filter((p) => p.isBot).length;
+  const hasEmptySlots = lobby.players.length < lobby.teamSize * 2;
   const canStartOnline = lobby.isHost && bluePlayers.length >= 1 && redPlayers.length >= 1;
 
   return (
@@ -586,109 +600,205 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       </button>
                     </div>
 
-                    {/* Two Team Rosters (Blue vs Red) + Switch Team */}
+                    {/* Two Team Rosters (Blue vs Red) + Switch Team & Bot Controls */}
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <span className="text-xs font-semibold text-slate-300">Takım Kadroları</span>
-                        <button
-                          type="button"
-                          onClick={onSwitchTeam}
-                          className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
-                        >
-                          <ArrowLeftRight className="w-3 h-3 text-sky-400" />
-                          <span>Takım Değiştir</span>
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          {lobby.isHost && hasEmptySlots && (
+                            <button
+                              type="button"
+                              onClick={onFillBots}
+                              className="flex items-center gap-1 px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-[11px] font-bold text-amber-200 cursor-pointer whitespace-nowrap"
+                            >
+                              <Bot className="w-3 h-3 text-amber-400" />
+                              <span>Kalanları Botla Doldur</span>
+                            </button>
+                          )}
+                          {lobby.isHost && botCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={onClearBots}
+                              className="flex items-center gap-1 px-2 py-1 bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-semibold text-slate-300 cursor-pointer whitespace-nowrap"
+                            >
+                              <X className="w-3 h-3 text-rose-400" />
+                              <span>Botları Sil</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={onSwitchTeam}
+                            className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
+                          >
+                            <ArrowLeftRight className="w-3 h-3 text-sky-400" />
+                            <span>Takım Değiştir</span>
+                          </button>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-2 gap-2">
                         {/* Blue Team */}
-                        <div className="bg-slate-900/90 border border-sky-400/35 p-2.5 space-y-1">
-                          <div className="flex items-center justify-between text-[11px] font-bold text-sky-400 pb-1 border-b border-white/10">
-                            <span>MAVİ TAKIM</span>
-                            <span className="font-mono-tabular">
-                              {bluePlayers.length}/{lobby.teamSize}
-                            </span>
+                        <div className="bg-slate-900/90 border border-sky-400/35 p-2.5 flex flex-col justify-between gap-1.5">
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px] font-bold text-sky-400 pb-1 border-b border-white/10">
+                              <span className="truncate">
+                                MAVİ{' '}
+                                <span className="text-[10px] font-normal text-slate-400">
+                                  ({lobby.playerTeam === 'blue' ? 'Senin' : 'Karşı'})
+                                </span>
+                              </span>
+                              <span className="font-mono-tabular shrink-0">
+                                {bluePlayers.length}/{lobby.teamSize}
+                              </span>
+                            </div>
+                            {Array.from({ length: lobby.teamSize }).map((_, idx) => {
+                              const p = bluePlayers[idx];
+                              const isMe = p?.id === lobby.playerId;
+                              return (
+                                <div
+                                  key={idx}
+                                  className={`flex items-center justify-between gap-1 text-xs py-0.5 ${
+                                    p ? 'text-white font-semibold' : 'text-slate-600'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    {p ? (
+                                      <>
+                                        <FighterFacePortrait
+                                          faceIndex={idx}
+                                          team="blue"
+                                          alive
+                                          appearance={p.appearance}
+                                          className="w-5 h-5 border border-sky-400/50 shrink-0"
+                                        />
+                                        <span className="truncate">
+                                          {p.name}
+                                          {isMe && (
+                                            <span className="text-sky-400 font-normal"> · Sen</span>
+                                          )}
+                                          {p.isHost && (
+                                            <span className="text-amber-400 font-normal"> ★</span>
+                                          )}
+                                          {p.isBot && (
+                                            <span className="ml-1 text-[10px] font-bold text-amber-300">
+                                              BOT
+                                            </span>
+                                          )}
+                                        </span>
+                                      </>
+                                    ) : (
+                                      'Boş slot...'
+                                    )}
+                                  </div>
+                                  {p?.isBot && lobby.isHost && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onRemoveBot(p.id)}
+                                      title="Botu kaldır"
+                                      aria-label={`${p.name} botunu kaldır`}
+                                      className="p-0.5 text-slate-400 hover:text-rose-400 cursor-pointer shrink-0"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
-                          {Array.from({ length: lobby.teamSize }).map((_, idx) => {
-                            const p = bluePlayers[idx];
-                            const isMe = p?.id === lobby.playerId;
-                            return (
-                              <div
-                                key={idx}
-                                className={`flex items-center gap-1.5 text-xs truncate py-0.5 ${
-                                  p ? 'text-white font-semibold' : 'text-slate-600'
-                                }`}
-                              >
-                                {p ? (
-                                  <>
-                                    <FighterFacePortrait
-                                      faceIndex={idx}
-                                      team="blue"
-                                      alive
-                                      appearance={p.appearance}
-                                      className="w-5 h-5 border border-sky-400/50 shrink-0"
-                                    />
-                                    <span className="truncate">
-                                      {p.name}
-                                      {isMe && (
-                                        <span className="text-sky-400 font-normal"> · Sen</span>
-                                      )}
-                                      {p.isHost && (
-                                        <span className="text-amber-400 font-normal"> ★</span>
-                                      )}
-                                    </span>
-                                  </>
-                                ) : (
-                                  'Boş slot...'
-                                )}
-                              </div>
-                            );
-                          })}
+
+                          {lobby.isHost && bluePlayers.length < lobby.teamSize && (
+                            <button
+                              type="button"
+                              onClick={() => onAddBot('blue')}
+                              className="w-full flex items-center justify-center gap-1 py-1.5 px-2 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/45 text-[11px] font-bold text-sky-200 transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <Bot className="w-3.5 h-3.5 text-sky-400" />
+                              <span>Bot Ekle</span>
+                            </button>
+                          )}
                         </div>
 
                         {/* Red Team */}
-                        <div className="bg-slate-900/90 border border-rose-400/35 p-2.5 space-y-1">
-                          <div className="flex items-center justify-between text-[11px] font-bold text-rose-400 pb-1 border-b border-white/10">
-                            <span>KIRMIZI TAKIM</span>
-                            <span className="font-mono-tabular">
-                              {redPlayers.length}/{lobby.teamSize}
-                            </span>
+                        <div className="bg-slate-900/90 border border-rose-400/35 p-2.5 flex flex-col justify-between gap-1.5">
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px] font-bold text-rose-400 pb-1 border-b border-white/10">
+                              <span className="truncate">
+                                KIRMIZI{' '}
+                                <span className="text-[10px] font-normal text-slate-400">
+                                  ({lobby.playerTeam === 'red' ? 'Senin' : 'Karşı'})
+                                </span>
+                              </span>
+                              <span className="font-mono-tabular shrink-0">
+                                {redPlayers.length}/{lobby.teamSize}
+                              </span>
+                            </div>
+                            {Array.from({ length: lobby.teamSize }).map((_, idx) => {
+                              const p = redPlayers[idx];
+                              const isMe = p?.id === lobby.playerId;
+                              return (
+                                <div
+                                  key={idx}
+                                  className={`flex items-center justify-between gap-1 text-xs py-0.5 ${
+                                    p ? 'text-white font-semibold' : 'text-slate-600'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    {p ? (
+                                      <>
+                                        <FighterFacePortrait
+                                          faceIndex={idx + 1}
+                                          team="red"
+                                          alive
+                                          appearance={p.appearance}
+                                          className="w-5 h-5 border border-rose-400/50 shrink-0"
+                                        />
+                                        <span className="truncate">
+                                          {p.name}
+                                          {isMe && (
+                                            <span className="text-rose-400 font-normal"> · Sen</span>
+                                          )}
+                                          {p.isHost && (
+                                            <span className="text-amber-400 font-normal"> ★</span>
+                                          )}
+                                          {p.isBot && (
+                                            <span className="ml-1 text-[10px] font-bold text-amber-300">
+                                              BOT
+                                            </span>
+                                          )}
+                                        </span>
+                                      </>
+                                    ) : (
+                                      'Boş slot...'
+                                    )}
+                                  </div>
+                                  {p?.isBot && lobby.isHost && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onRemoveBot(p.id)}
+                                      title="Botu kaldır"
+                                      aria-label={`${p.name} botunu kaldır`}
+                                      className="p-0.5 text-slate-400 hover:text-rose-400 cursor-pointer shrink-0"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
-                          {Array.from({ length: lobby.teamSize }).map((_, idx) => {
-                            const p = redPlayers[idx];
-                            const isMe = p?.id === lobby.playerId;
-                            return (
-                              <div
-                                key={idx}
-                                className={`flex items-center gap-1.5 text-xs truncate py-0.5 ${
-                                  p ? 'text-white font-semibold' : 'text-slate-600'
-                                }`}
-                              >
-                                {p ? (
-                                  <>
-                                    <FighterFacePortrait
-                                      faceIndex={idx + 1}
-                                      team="red"
-                                      alive
-                                      appearance={p.appearance}
-                                      className="w-5 h-5 border border-rose-400/50 shrink-0"
-                                    />
-                                    <span className="truncate">
-                                      {p.name}
-                                      {isMe && (
-                                        <span className="text-rose-400 font-normal"> · Sen</span>
-                                      )}
-                                      {p.isHost && (
-                                        <span className="text-amber-400 font-normal"> ★</span>
-                                      )}
-                                    </span>
-                                  </>
-                                ) : (
-                                  'Boş slot...'
-                                )}
-                              </div>
-                            );
-                          })}
+
+                          {lobby.isHost && redPlayers.length < lobby.teamSize && (
+                            <button
+                              type="button"
+                              onClick={() => onAddBot('red')}
+                              className="w-full flex items-center justify-center gap-1 py-1.5 px-2 bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/45 text-[11px] font-bold text-rose-200 transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <Bot className="w-3.5 h-3.5 text-rose-400" />
+                              <span>Bot Ekle</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>

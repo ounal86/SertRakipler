@@ -87,13 +87,14 @@ function sanitizeAppearance(raw: unknown): CharacterAppearance {
 
 interface PlayerConn {
   id: string;
-  ws: WebSocket;
+  ws: WebSocket | null;
   name: string;
   team: TeamId;
   slotIndex: number;
   hp: number;
   alive: boolean;
   parrying: boolean;
+  isBot: boolean;
   appearance: CharacterAppearance;
 }
 
@@ -122,8 +123,43 @@ const rooms = new Map<string, Room>();
 const socketToPlayer = new Map<WebSocket, { room: Room; playerId: string }>();
 let playerSeq = 1;
 
+const BOT_CALLSIGNS = [
+  'Bot Atlas',
+  'Bot Vex',
+  'Bot Nova',
+  'Bot Kora',
+  'Bot Talon',
+  'Bot Flux',
+  'Bot Onyx',
+  'Bot Pyro',
+  'Bot Echo',
+  'Bot Rift',
+];
+const SKIN_TONE_LIST = ['light', 'peach', 'tan', 'bronze', 'deep'];
+const EYE_COLOR_LIST = ['blue', 'emerald', 'amber', 'crimson', 'obsidian'];
+const HAIR_COLOR_LIST = ['dark', 'brown', 'blonde', 'silver', 'red'];
+const EXPRESSION_LIST = ['smirk', 'focused', 'scar', 'fierce'];
+const HEADGEAR_LIST = ['helmet', 'visor', 'beret', 'bandana', 'crown'];
+const VISOR_GLOW_LIST = ['cyan', 'orange', 'emerald', 'magenta', 'gold'];
+
 function nextPlayerId(): string {
   return `p_${playerSeq++}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function nextBotId(): string {
+  return `bot_${playerSeq++}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function createBotAppearance(seed: number): CharacterAppearance {
+  return {
+    skinTone: SKIN_TONE_LIST[seed % SKIN_TONE_LIST.length],
+    eyeColor: EYE_COLOR_LIST[(seed * 2 + 1) % EYE_COLOR_LIST.length],
+    hairColor: HAIR_COLOR_LIST[(seed * 3) % HAIR_COLOR_LIST.length],
+    expression: EXPRESSION_LIST[(seed + 1) % EXPRESSION_LIST.length],
+    headgear: HEADGEAR_LIST[seed % HEADGEAR_LIST.length],
+    outfitColor: 'team',
+    visorGlow: VISOR_GLOW_LIST[(seed * 2) % VISOR_GLOW_LIST.length],
+  };
 }
 
 function generateRoomCode(): string {
@@ -158,7 +194,7 @@ function sendJson(ws: WebSocket | null | undefined, payload: Record<string, unkn
 
 function broadcastRoom(room: Room, payload: Record<string, unknown>, excludeId?: string): void {
   for (const p of room.players.values()) {
-    if (p.id !== excludeId) {
+    if (p.ws && p.id !== excludeId) {
       sendJson(p.ws, payload);
     }
   }
@@ -170,6 +206,54 @@ function getTeamPlayers(room: Room, team: TeamId): PlayerConn[] {
     if (p.team === team) list.push(p);
   }
   return list;
+}
+
+function getHumanPlayers(room: Room): PlayerConn[] {
+  const list: PlayerConn[] = [];
+  for (const p of room.players.values()) {
+    if (!p.isBot) list.push(p);
+  }
+  return list;
+}
+
+function getBotPlayers(room: Room, team?: TeamId): PlayerConn[] {
+  const list: PlayerConn[] = [];
+  for (const p of room.players.values()) {
+    if (p.isBot && (!team || p.team === team)) list.push(p);
+  }
+  return list;
+}
+
+function addBotToRoom(room: Room, team: TeamId): PlayerConn | null {
+  if (getTeamPlayers(room, team).length >= room.teamSize) return null;
+  const usedNames = new Set(Array.from(room.players.values()).map((p) => p.name));
+  const botName =
+    BOT_CALLSIGNS.find((n) => !usedNames.has(n)) || `Bot ${room.players.size + 1}`;
+  const botId = nextBotId();
+  const bot: PlayerConn = {
+    id: botId,
+    ws: null,
+    name: botName,
+    team,
+    slotIndex: 0,
+    hp: 100,
+    alive: true,
+    parrying: false,
+    isBot: true,
+    appearance: createBotAppearance(playerSeq),
+  };
+  room.players.set(botId, bot);
+  return bot;
+}
+
+function trimExcessBotsForTeamSize(room: Room, nextSize: TeamSize): void {
+  for (const team of ['blue', 'red'] as TeamId[]) {
+    while (getTeamPlayers(room, team).length > nextSize) {
+      const teamBots = getBotPlayers(room, team);
+      if (teamBots.length === 0) break;
+      room.players.delete(teamBots[teamBots.length - 1].id);
+    }
+  }
 }
 
 function reassignSlotIndices(room: Room): void {
@@ -193,6 +277,20 @@ function chooseBalancedTeam(room: Room): TeamId | null {
   return 'blue';
 }
 
+function chooseTeamReplacingBotIfNeeded(room: Room): TeamId | null {
+  const direct = chooseBalancedTeam(room);
+  if (direct) return direct;
+  // Room is full — replace one bot so a real human can join
+  const blueBots = getBotPlayers(room, 'blue');
+  const redBots = getBotPlayers(room, 'red');
+  const pickRed = redBots.length >= blueBots.length && redBots.length > 0;
+  const botToReplace = pickRed ? redBots[redBots.length - 1] : blueBots[blueBots.length - 1];
+  if (!botToReplace) return null;
+  const team = botToReplace.team;
+  room.players.delete(botToReplace.id);
+  return team;
+}
+
 function serializePlayers(room: Room) {
   return Array.from(room.players.values()).map((p) => ({
     id: p.id,
@@ -200,6 +298,7 @@ function serializePlayers(room: Room) {
     team: p.team,
     slotIndex: p.slotIndex,
     isHost: p.id === room.hostId,
+    isBot: p.isBot,
     appearance: p.appearance,
   }));
 }
@@ -209,6 +308,7 @@ function broadcastLobbyState(room: Room): void {
   const players = serializePlayers(room);
 
   for (const p of room.players.values()) {
+    if (!p.ws) continue;
     sendJson(p.ws, {
       type: 'room:state',
       roomCode: room.code,
@@ -321,6 +421,7 @@ function startMapVote(room: Room): void {
   room.voteResolved = false;
 
   const counts = tallyRoomVotes(room);
+  const totalVoters = Math.max(1, getHumanPlayers(room).length);
   broadcastRoom(room, {
     type: 'match:mapVoteStart',
     options: room.voteOptions,
@@ -328,7 +429,7 @@ function startMapVote(room: Room): void {
     durationSec: room.voteTimeLeft,
     roundNumber: room.roundNumber,
     scores: room.scores,
-    totalVoters: room.players.size,
+    totalVoters,
   });
 
   room.tickInterval = setInterval(() => {
@@ -338,7 +439,7 @@ function startMapVote(room: Room): void {
       type: 'match:mapVoteUpdate',
       votes: tallyRoomVotes(room),
       timeLeft: Math.max(0, room.voteTimeLeft),
-      totalVoters: room.players.size,
+      totalVoters: Math.max(1, getHumanPlayers(room).length),
     });
     if (room.voteTimeLeft <= 0) {
       resolveMapVote(room);
@@ -364,6 +465,7 @@ function startRound(room: Room): void {
     mapId: room.mapId,
     teamSize: room.teamSize,
     countdownSec: 3,
+    hostId: room.hostId,
     players: serializePlayers(room),
   });
 
@@ -459,16 +561,16 @@ function removePlayerFromRoom(ws: WebSocket): void {
   if (!removed) return;
   room.players.delete(playerId);
 
-  if (room.players.size === 0) {
+  const remainingHumans = getHumanPlayers(room);
+  if (remainingHumans.length === 0) {
     clearRoomTimers(room);
     rooms.delete(room.code);
     return;
   }
 
-  // Reassign host if needed
+  // Reassign host to a real human player if needed
   if (room.hostId === playerId) {
-    const first = room.players.values().next().value as PlayerConn | undefined;
-    if (first) room.hostId = first.id;
+    room.hostId = remainingHumans[0].id;
   }
 
   reassignSlotIndices(room);
@@ -490,6 +592,7 @@ function removePlayerFromRoom(ws: WebSocket): void {
       type: 'room:playerLeft',
       id: playerId,
       name: removed.name,
+      newHostId: room.hostId,
       returnedToLobby: true,
       message: `${removed.name} ayrıldı ve rakip takım boşaldı. Lobiye dönüldü.`,
     });
@@ -502,9 +605,15 @@ function removePlayerFromRoom(ws: WebSocket): void {
       type: 'room:playerLeft',
       id: playerId,
       name: removed.name,
+      newHostId: room.hostId,
       returnedToLobby: false,
       message: `${removed.name} maçtan ayrıldı.`,
     });
+
+    if (room.phase === 'mapVote' && room.mapVotes.size >= remainingHumans.length) {
+      if (room.roundTimeout) clearTimeout(room.roundTimeout);
+      room.roundTimeout = setTimeout(() => resolveMapVote(room), 650);
+    }
 
     if (room.phase === 'playing') {
       if (countAlive(room, removed.team) === 0) {
@@ -561,6 +670,7 @@ async function bootstrap() {
           hp: 100,
           alive: true,
           parrying: false,
+          isBot: false,
           appearance,
         };
 
@@ -602,7 +712,7 @@ async function bootstrap() {
             r.isPublic &&
             r.phase === 'lobby' &&
             r.teamSize === teamSize &&
-            r.players.size < r.teamSize * 2
+            getHumanPlayers(r).length < r.teamSize * 2
           ) {
             openRoom = r;
             break;
@@ -610,7 +720,11 @@ async function bootstrap() {
         }
         if (!openRoom) {
           for (const r of rooms.values()) {
-            if (r.isPublic && r.phase === 'lobby' && r.players.size < r.teamSize * 2) {
+            if (
+              r.isPublic &&
+              r.phase === 'lobby' &&
+              getHumanPlayers(r).length < r.teamSize * 2
+            ) {
               openRoom = r;
               break;
             }
@@ -618,7 +732,7 @@ async function bootstrap() {
         }
 
         if (openRoom) {
-          const team = chooseBalancedTeam(openRoom);
+          const team = chooseTeamReplacingBotIfNeeded(openRoom);
           if (team) {
             const playerId = nextPlayerId();
             openRoom.players.set(playerId, {
@@ -630,11 +744,12 @@ async function bootstrap() {
               hp: 100,
               alive: true,
               parrying: false,
+              isBot: false,
               appearance,
             });
             socketToPlayer.set(ws, { room: openRoom, playerId });
             broadcastLobbyState(openRoom);
-            if (openRoom.players.size >= openRoom.teamSize * 2) {
+            if (getHumanPlayers(openRoom).length >= openRoom.teamSize * 2) {
               startMatch(openRoom);
             }
             return;
@@ -661,6 +776,7 @@ async function bootstrap() {
                 hp: 100,
                 alive: true,
                 parrying: false,
+                isBot: false,
                 appearance,
               },
             ],
@@ -695,7 +811,7 @@ async function bootstrap() {
           sendJson(ws, { type: 'room:error', message: 'Bu odada maç şu an devam ediyor.' });
           return;
         }
-        const team = chooseBalancedTeam(room);
+        const team = chooseTeamReplacingBotIfNeeded(room);
         if (!team) {
           sendJson(ws, {
             type: 'room:error',
@@ -715,6 +831,7 @@ async function bootstrap() {
           hp: 100,
           alive: true,
           parrying: false,
+          isBot: false,
           appearance,
         });
         socketToPlayer.set(ws, { room, playerId });
@@ -754,16 +871,72 @@ async function bootstrap() {
       if (type === 'room:setTeamSize') {
         if (room.phase !== 'lobby' || room.hostId !== me.id) return;
         const nextSize = parseTeamSize(msg.teamSize);
-        const blueCount = getTeamPlayers(room, 'blue').length;
-        const redCount = getTeamPlayers(room, 'red').length;
-        if (nextSize < Math.max(blueCount, redCount)) {
+        const blueHumans = getTeamPlayers(room, 'blue').filter((p) => !p.isBot).length;
+        const redHumans = getTeamPlayers(room, 'red').filter((p) => !p.isBot).length;
+        if (nextSize < Math.max(blueHumans, redHumans)) {
           sendJson(ws, {
             type: 'room:error',
-            message: `Mevcut takımlarda ${Math.max(blueCount, redCount)} oyuncu var, format daha fazla küçültülemez.`,
+            message: `Mevcut takımlarda ${Math.max(blueHumans, redHumans)} oyuncu var, format daha fazla küçültülemez.`,
           });
           return;
         }
+        trimExcessBotsForTeamSize(room, nextSize);
         room.teamSize = nextSize;
+        broadcastLobbyState(room);
+        return;
+      }
+
+      if (type === 'room:addBot') {
+        if (room.phase !== 'lobby' || room.hostId !== me.id) return;
+        const targetTeam: TeamId = msg.team === 'red' ? 'red' : 'blue';
+        const added = addBotToRoom(room, targetTeam);
+        if (!added) {
+          sendJson(ws, {
+            type: 'room:error',
+            message: `${targetTeam === 'blue' ? 'Mavi' : 'Kırmızı'} takım zaten dolu (${room.teamSize}/${room.teamSize}).`,
+          });
+          return;
+        }
+        broadcastLobbyState(room);
+        return;
+      }
+
+      if (type === 'room:removeBot') {
+        if (room.phase !== 'lobby' || room.hostId !== me.id) return;
+        const botId = typeof msg.botId === 'string' ? msg.botId : '';
+        if (botId) {
+          const target = room.players.get(botId);
+          if (target && target.isBot) {
+            room.players.delete(botId);
+            broadcastLobbyState(room);
+          }
+          return;
+        }
+        const targetTeam: TeamId = msg.team === 'red' ? 'red' : 'blue';
+        const teamBots = getBotPlayers(room, targetTeam);
+        if (teamBots.length > 0) {
+          room.players.delete(teamBots[teamBots.length - 1].id);
+          broadcastLobbyState(room);
+        }
+        return;
+      }
+
+      if (type === 'room:fillBots') {
+        if (room.phase !== 'lobby' || room.hostId !== me.id) return;
+        for (const team of ['blue', 'red'] as TeamId[]) {
+          while (getTeamPlayers(room, team).length < room.teamSize) {
+            if (!addBotToRoom(room, team)) break;
+          }
+        }
+        broadcastLobbyState(room);
+        return;
+      }
+
+      if (type === 'room:clearBots') {
+        if (room.phase !== 'lobby' || room.hostId !== me.id) return;
+        for (const b of getBotPlayers(room)) {
+          room.players.delete(b.id);
+        }
         broadcastLobbyState(room);
         return;
       }
@@ -772,6 +945,14 @@ async function bootstrap() {
         if (room.phase !== 'lobby') return;
         const targetTeam: TeamId = me.team === 'blue' ? 'red' : 'blue';
         if (getTeamPlayers(room, targetTeam).length >= room.teamSize) {
+          // If target team has a bot, swap places with that bot so humans aren't blocked by bots
+          const targetBots = getBotPlayers(room, targetTeam);
+          if (targetBots.length > 0) {
+            targetBots[targetBots.length - 1].team = me.team;
+            me.team = targetTeam;
+            broadcastLobbyState(room);
+            return;
+          }
           sendJson(ws, {
             type: 'room:error',
             message: `${targetTeam === 'blue' ? 'Mavi' : 'Kırmızı'} takım dolu (${room.teamSize}/${room.teamSize}).`,
@@ -793,7 +974,7 @@ async function bootstrap() {
         if (blueCount === 0 || redCount === 0) {
           sendJson(ws, {
             type: 'room:error',
-            message: 'Maç için her iki takımda da en az 1 oyuncu olmalı.',
+            message: 'Maç için her iki takımda da en az 1 oyuncu veya bot olmalı.',
           });
           return;
         }
@@ -808,13 +989,14 @@ async function bootstrap() {
         const chosen = parseMapId(msg.mapId);
         if (!room.voteOptions.includes(chosen)) return;
         room.mapVotes.set(me.id, chosen);
+        const humanVoters = Math.max(1, getHumanPlayers(room).length);
         broadcastRoom(room, {
           type: 'match:mapVoteUpdate',
           votes: tallyRoomVotes(room),
           timeLeft: Math.max(0, room.voteTimeLeft),
-          totalVoters: room.players.size,
+          totalVoters: humanVoters,
         });
-        if (room.mapVotes.size >= room.players.size) {
+        if (room.mapVotes.size >= humanVoters) {
           if (room.roundTimeout) clearTimeout(room.roundTimeout);
           room.roundTimeout = setTimeout(() => resolveMapVote(room), 650);
         }
@@ -944,6 +1126,146 @@ async function bootstrap() {
           id: me.id,
           amount: amt,
           hp: me.hp,
+        });
+        return;
+      }
+
+      // --- HOST-SIMULATED ONLINE BOT SYNC (validated server-side) ---
+
+      if (type === 'bot:state') {
+        if (room.hostId !== me.id) return;
+        const botId = String(msg.botId || '');
+        const bot = room.players.get(botId);
+        if (!bot || !bot.isBot || !bot.alive) return;
+        bot.parrying = Boolean(msg.parrying);
+        broadcastRoom(
+          room,
+          {
+            type: 'peer:state',
+            id: bot.id,
+            x: Number(msg.x) || 0,
+            y: Number(msg.y) || 0,
+            z: Number(msg.z) || 0,
+            yaw: Number(msg.yaw) || 0,
+            sliding: Boolean(msg.sliding),
+            parrying: bot.parrying,
+            weaponId: String(msg.weaponId || 'ar'),
+          },
+          me.id,
+        );
+        return;
+      }
+
+      if (type === 'bot:shoot') {
+        if (room.hostId !== me.id || room.phase !== 'playing') return;
+        const botId = String(msg.botId || '');
+        const bot = room.players.get(botId);
+        if (!bot || !bot.isBot || !bot.alive) return;
+        broadcastRoom(
+          room,
+          {
+            type: 'peer:shoot',
+            id: bot.id,
+            weaponId: String(msg.weaponId || 'ar'),
+            from: msg.from,
+            to: msg.to,
+            colorHex: Number(msg.colorHex) || 0xf97316,
+          },
+          me.id,
+        );
+        return;
+      }
+
+      if (type === 'bot:grenade') {
+        if (room.hostId !== me.id || room.phase !== 'playing') return;
+        const botId = String(msg.botId || '');
+        const bot = room.players.get(botId);
+        if (!bot || !bot.isBot || !bot.alive) return;
+        broadcastRoom(
+          room,
+          {
+            type: 'peer:grenade',
+            id: bot.id,
+            team: bot.team,
+            pos: msg.pos,
+            vel: msg.vel,
+            kind: msg.kind === 'flash' ? 'flash' : 'frag',
+          },
+          me.id,
+        );
+        return;
+      }
+
+      if (type === 'bot:hit') {
+        if (room.hostId !== me.id || room.phase !== 'playing') return;
+        const botId = String(msg.botId || '');
+        const bot = room.players.get(botId);
+        const targetId = String(msg.targetId || '');
+        const target = room.players.get(targetId);
+        if (!bot || !bot.isBot || !bot.alive || !target || !target.alive || target.team === bot.team) {
+          return;
+        }
+
+        const rawDmg = Number(msg.damage) || 0;
+        const dmg = Math.max(1, Math.min(100, Math.round(rawDmg)));
+        const headshot = Boolean(msg.headshot);
+        const weaponName = String(msg.weaponName || 'Taarruz Tüfeği').slice(0, 32);
+        const isGrenade = weaponName === 'El Bombası' || weaponName === 'Flaş Bombası';
+
+        if (target.parrying && !isGrenade) {
+          target.parrying = false;
+          const reflectDmg = 32;
+          bot.hp = Math.max(0, bot.hp - reflectDmg);
+          if (bot.hp <= 0) bot.alive = false;
+
+          broadcastRoom(room, {
+            type: 'combat:parry',
+            parrierId: target.id,
+            attackerId: bot.id,
+            reflectDmg,
+            attackerHp: bot.hp,
+            attackerAlive: bot.alive,
+          });
+
+          if (!bot.alive && countAlive(room, bot.team) === 0) {
+            finishRound(room, target.team, `${target.name} · Katana Parry ile Raundu Aldı!`);
+          }
+          return;
+        }
+
+        target.hp = Math.max(0, target.hp - dmg);
+        if (target.hp <= 0) target.alive = false;
+
+        broadcastRoom(room, {
+          type: 'combat:damage',
+          attackerId: bot.id,
+          targetId: target.id,
+          damage: dmg,
+          headshot,
+          weaponName,
+          targetHp: target.hp,
+          targetAlive: target.alive,
+        });
+
+        if (!target.alive && countAlive(room, target.team) === 0) {
+          const teamLabel = bot.team === 'blue' ? 'Mavi Takım' : 'Kırmızı Takım';
+          finishRound(room, bot.team, `${teamLabel} Rakip Takımı Eledi! (${bot.name})`);
+        }
+        return;
+      }
+
+      if (type === 'bot:heal') {
+        if (room.hostId !== me.id || room.phase !== 'playing') return;
+        const botId = String(msg.botId || '');
+        const bot = room.players.get(botId);
+        if (!bot || !bot.isBot || !bot.alive) return;
+        const amt = Math.max(1, Math.min(45, Math.round(Number(msg.amount) || 38)));
+        bot.hp = Math.min(100, bot.hp + amt);
+        broadcastRoom(room, {
+          type: 'combat:heal',
+          id: bot.id,
+          amount: amt,
+          hp: bot.hp,
         });
         return;
       }

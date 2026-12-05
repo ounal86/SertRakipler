@@ -118,6 +118,7 @@ interface ActiveGrenade {
   beepTimer: number;
   ownerTeam: TeamId;
   ownerIsLocal: boolean;
+  ownerBotId?: string;
   ownerName: string;
   kind: 'frag' | 'flash';
   active: boolean;
@@ -132,6 +133,7 @@ interface FighterActor {
   appearance: CharacterAppearance;
   customFaceTexture?: THREE.CanvasTexture;
   isRemote: boolean;
+  isBot: boolean;
   rig: FighterAvatarRig;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
@@ -251,6 +253,8 @@ export class RivalsGameEngine {
   private playerFaceIndex = 0;
   private playerAppearance: CharacterAppearance = { ...DEFAULT_CHARACTER_APPEARANCE };
   private playerAlive = true;
+  private isOnlineHost = false;
+  private botSyncAccum = 0;
   private spectatingName = '';
   private phase: GamePhase = 'title';
   private mapId: MapId = 'arena';
@@ -750,6 +754,7 @@ export class RivalsGameEngine {
     team: TeamId;
     slotIndex: number;
     isRemote: boolean;
+    isBot?: boolean;
     faceIndex: number;
     appearance?: CharacterAppearance;
   }): FighterActor {
@@ -787,6 +792,7 @@ export class RivalsGameEngine {
       appearance: resolvedAppearance,
       customFaceTexture,
       isRemote: params.isRemote,
+      isBot: Boolean(params.isBot),
       rig,
       pos: spawn.clone(),
       vel: new THREE.Vector3(),
@@ -1258,11 +1264,22 @@ export class RivalsGameEngine {
     this.emitHud();
   }
 
+  public setOnlineHost(isHost: boolean): void {
+    this.isOnlineHost = isHost;
+    if (this.mode !== 'online') return;
+    for (const f of this.fighters.values()) {
+      if (f.isBot) {
+        f.isRemote = !isHost;
+      }
+    }
+  }
+
   public onOnlineRoundStart(
     pkt: RoundStartPacket,
     myPlayerId: string,
     myTeam: TeamId,
     playerName: string,
+    isHost = false,
   ): void {
     this.sound.unlock();
     this.mode = 'online';
@@ -1270,6 +1287,8 @@ export class RivalsGameEngine {
     this.playerTeam = myTeam;
     this.teamSize = pkt.teamSize;
     this.playerName = playerName || 'SEN';
+    this.isOnlineHost = pkt.hostId ? pkt.hostId === myPlayerId : isHost;
+    this.botSyncAccum = 0;
     this.syncTeamSleeveColor();
 
     if (pkt.mapId !== this.mapId) {
@@ -1296,12 +1315,14 @@ export class RivalsGameEngine {
 
     for (const p of pkt.players) {
       if (p.id === myPlayerId) continue;
+      const isBot = Boolean(p.isBot);
       this.spawnFighterActor({
         id: p.id,
         name: p.name,
         team: p.team,
         slotIndex: p.slotIndex,
-        isRemote: true,
+        isRemote: !(isBot && this.isOnlineHost),
+        isBot,
         faceIndex: (p.slotIndex + (p.team === 'red' ? 1 : 0)) % this.textures.faces.length,
         appearance: p.appearance,
       });
@@ -1505,6 +1526,9 @@ export class RivalsGameEngine {
       this.scene.remove(f.rig.root);
       this.scene.remove(f.rig.sniperLaser);
       this.fighters.delete(pkt.id);
+    }
+    if (pkt.newHostId) {
+      this.setOnlineHost(pkt.newHostId === this.playerId);
     }
     this.pushKillFeed(pkt.message);
     if (pkt.returnedToLobby) {
@@ -2510,6 +2534,27 @@ export class RivalsGameEngine {
       this.updateAllSoloAI(dt);
     } else {
       this.updateRemoteFighters(dt);
+      if (this.isOnlineHost) {
+        this.updateAllSoloAI(dt);
+        this.botSyncAccum += dt;
+        if (this.botSyncAccum >= 0.05) {
+          this.botSyncAccum = 0;
+          for (const f of this.fighters.values()) {
+            if (!f.alive || !f.isBot || f.isRemote) continue;
+            this.callbacks.onSendNet({
+              type: 'bot:state',
+              botId: f.id,
+              x: Number(f.pos.x.toFixed(3)),
+              y: Number(f.pos.y.toFixed(3)),
+              z: Number(f.pos.z.toFixed(3)),
+              yaw: Number((f.yaw - Math.PI).toFixed(3)),
+              sliding: false,
+              parrying: f.parrying,
+              weaponId: f.sniperCharge > 0 ? 'sniper' : 'ar',
+            });
+          }
+        }
+      }
       if (this.playerAlive) {
         this.netSyncAccum += dt;
         if (this.netSyncAccum >= 0.04) {
@@ -2668,7 +2713,7 @@ export class RivalsGameEngine {
 
   private updateRemoteFighters(dt: number): void {
     for (const f of this.fighters.values()) {
-      if (!f.alive) continue;
+      if (!f.alive || !f.isRemote) continue;
 
       const prevX = f.pos.x;
       const prevZ = f.pos.z;
@@ -3594,6 +3639,7 @@ export class RivalsGameEngine {
     ownerIsLocal: boolean,
     ownerName: string,
     kind: 'frag' | 'flash' = 'frag',
+    ownerBotId?: string,
   ): void {
     const group = new THREE.Group();
     const isFlash = kind === 'flash';
@@ -3623,6 +3669,7 @@ export class RivalsGameEngine {
       beepTimer: 0.25,
       ownerTeam,
       ownerIsLocal,
+      ownerBotId,
       ownerName,
       kind,
       active: true,
@@ -3657,7 +3704,18 @@ export class RivalsGameEngine {
     _dir.normalize();
     const vel = _dir.clone().multiplyScalar(Math.min(20, dist * 0.95));
     vel.y += 6.2;
-    this.spawnGrenadeObject(pos, vel, bot.team, false, bot.name, 'frag');
+
+    if (this.mode === 'online' && this.isOnlineHost && bot.isBot) {
+      this.callbacks.onSendNet({
+        type: 'bot:grenade',
+        botId: bot.id,
+        pos: [Number(pos.x.toFixed(2)), Number(pos.y.toFixed(2)), Number(pos.z.toFixed(2))],
+        vel: [Number(vel.x.toFixed(2)), Number(vel.y.toFixed(2)), Number(vel.z.toFixed(2))],
+        kind: 'frag',
+      });
+    }
+
+    this.spawnGrenadeObject(pos, vel, bot.team, false, bot.name, 'frag', bot.isBot ? bot.id : undefined);
   }
 
   private updateGrenades(dt: number): void {
@@ -3757,6 +3815,36 @@ export class RivalsGameEngine {
             this.callbacks.onSendNet({
               type: 'player:hit',
               targetId: f.id,
+              damage: dmg,
+              headshot: false,
+              weaponName: wName,
+            });
+          }
+        }
+      } else if (g.ownerBotId && this.isOnlineHost) {
+        for (const f of this.fighters.values()) {
+          if (!f.alive || f.team === g.ownerTeam) continue;
+          const dist = g.pos.distanceTo(_v1.copy(f.pos).add(new THREE.Vector3(0, 1, 0)));
+          if (dist < blastRadius) {
+            const dmg = Math.max(8, Math.round(baseDmg * (1 - (dist / blastRadius) * 0.65)));
+            this.callbacks.onSendNet({
+              type: 'bot:hit',
+              botId: g.ownerBotId,
+              targetId: f.id,
+              damage: dmg,
+              headshot: false,
+              weaponName: wName,
+            });
+          }
+        }
+        if (this.playerAlive && this.playerTeam !== g.ownerTeam) {
+          const distMe = g.pos.distanceTo(_v1.copy(this.playerPos).add(new THREE.Vector3(0, 1, 0)));
+          if (distMe < blastRadius) {
+            const dmg = Math.max(8, Math.round(baseDmg * (1 - (distMe / blastRadius) * 0.65)));
+            this.callbacks.onSendNet({
+              type: 'bot:hit',
+              botId: g.ownerBotId,
+              targetId: this.playerId,
               damage: dmg,
               headshot: false,
               weaponName: wName,
@@ -3925,10 +4013,18 @@ export class RivalsGameEngine {
         bot.rig.shieldAura.visible = true;
         bot.rig.shieldAura.rotation.y += dt * 3;
         if (bot.healTimer <= 0) {
-          bot.hp = Math.min(bot.maxHp, bot.hp + 38);
           bot.rig.shieldAura.visible = false;
           bot.telegraph = 'none';
-          this.spawnBurst(bot.pos.x, bot.pos.y + 1.2, bot.pos.z, 0x10b981, 8, 5);
+          if (this.mode === 'online' && this.isOnlineHost && bot.isBot) {
+            this.callbacks.onSendNet({
+              type: 'bot:heal',
+              botId: bot.id,
+              amount: 38,
+            });
+          } else {
+            bot.hp = Math.min(bot.maxHp, bot.hp + 38);
+            this.spawnBurst(bot.pos.x, bot.pos.y + 1.2, bot.pos.z, 0x10b981, 8, 5);
+          }
         }
       } else if (bot.hp < 36 && bot.healsLeft > 0 && !hasLos) {
         bot.healsLeft--;
@@ -4111,10 +4207,33 @@ export class RivalsGameEngine {
       bot.team === 'blue' ? 0x38bdf8 : isHeavySniper ? 0xff2a2a : 0xf97316;
     this.spawnTracer(muzzle, endPoint, tracerColor);
 
+    if (this.mode === 'online' && this.isOnlineHost && bot.isBot) {
+      this.callbacks.onSendNet({
+        type: 'bot:shoot',
+        botId: bot.id,
+        weaponId: isHeavySniper ? 'sniper' : 'ar',
+        from: [Number(muzzle.x.toFixed(2)), Number(muzzle.y.toFixed(2)), Number(muzzle.z.toFixed(2))],
+        to: [Number(endPoint.x.toFixed(2)), Number(endPoint.y.toFixed(2)), Number(endPoint.z.toFixed(2))],
+        colorHex: tracerColor,
+      });
+    }
+
     if (hits) {
       const dmg = isHeavySniper ? 34 : 11;
       const wName = isHeavySniper ? 'Keskin Nişancı' : 'Taarruz Tüfeği';
-      if (target.isPlayer) {
+      if (this.mode === 'online' && this.isOnlineHost && bot.isBot) {
+        const targetId = target.isPlayer ? this.playerId : target.fighter?.id;
+        if (targetId) {
+          this.callbacks.onSendNet({
+            type: 'bot:hit',
+            botId: bot.id,
+            targetId,
+            damage: dmg,
+            headshot: false,
+            weaponName: wName,
+          });
+        }
+      } else if (target.isPlayer) {
         this.applySoloDamageToPlayer(dmg, bot, bot.pos, wName);
       } else if (target.fighter) {
         this.applySoloDamageToFighter(target.fighter, dmg, false, endPoint, wName, false, bot.name);

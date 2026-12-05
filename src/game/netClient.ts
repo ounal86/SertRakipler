@@ -64,6 +64,7 @@ export interface RoundStartPacket {
   mapId: MapId;
   teamSize: TeamSize;
   countdownSec: number;
+  hostId?: string;
   players: OnlinePlayerSummary[];
 }
 
@@ -78,6 +79,7 @@ export interface RoundEndPacket {
 export interface PlayerLeftPacket {
   id: string;
   name: string;
+  newHostId?: string;
   returnedToLobby: boolean;
   message: string;
 }
@@ -225,8 +227,16 @@ export class RivalsNetClient {
 
       if (type === 'room:playerLeft') {
         const pkt = msg as unknown as PlayerLeftPacket;
+        const patch: Partial<OnlineLobbyState> = {};
+        if (pkt.newHostId) {
+          patch.isHost = pkt.newHostId === this.state.playerId;
+        }
         if (pkt.returnedToLobby) {
-          this.emitState({ status: 'lobby', error: pkt.message });
+          patch.status = 'lobby';
+          patch.error = pkt.message;
+        }
+        if (Object.keys(patch).length > 0) {
+          this.emitState(patch);
         }
         this.callbacks.onPlayerLeft(pkt);
         return;
@@ -374,6 +384,22 @@ export class RivalsNetClient {
 
   public switchTeam(): void {
     this.send({ type: 'room:switchTeam' });
+  }
+
+  public addBot(team: TeamId): void {
+    this.send({ type: 'room:addBot', team });
+  }
+
+  public removeBot(botId?: string, team?: TeamId): void {
+    this.send({ type: 'room:removeBot', botId, team });
+  }
+
+  public fillBots(): void {
+    this.send({ type: 'room:fillBots' });
+  }
+
+  public clearBots(): void {
+    this.send({ type: 'room:clearBots' });
   }
 
   public startMatch(): void {
